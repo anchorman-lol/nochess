@@ -263,6 +263,23 @@ test("a session key proves it agreed to play for this player in this game", () =
   expect(sessionOf(sign(GUEST, bound), address(HOST, "other"))).toBeNull();
 });
 
+test.each(["", "not hex", "ab", "0".repeat(128)])("a malformed proof %j is no session", (proof) => {
+  const [, join] = seek();
+  join.tags.find((tag) => tag[0] === "session")!.push(proof);
+  expect(sessionOf(join, ADDR)).toBeNull();
+});
+
+test("a host whose own proof fails gets a seek that never starts", () => {
+  const forged = (event: ReturnType<typeof sign>) => {
+    event.tags.find((tag) => tag[0] === "session")!.push("0".repeat(128));
+    return event;
+  };
+  const [open, join] = seek();
+  expect(run([forged(open), join])).toMatchObject({ phase: "open", join });
+  const [accepted, playing] = started();
+  expect(run([accepted, forged(playing)]).phase).toBe("missing");
+});
+
 test("a join from before session proofs still counts", () => {
   expect(run(seek()).join).not.toBeNull();
   expect(run(started()).phase).toBe("playing");
