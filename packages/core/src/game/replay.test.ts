@@ -1,4 +1,5 @@
-import { expect, test } from "vitest";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { expect, test, vi } from "vitest";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import {
   address,
@@ -11,6 +12,11 @@ import {
 } from "./events.ts";
 import { replay } from "./replay.ts";
 import { act, ADDR, BLITZ, GAME, GUEST, HOST, KEYS, play, seek, sign, started } from "./testkit.ts";
+
+vi.mock("@noble/curves/secp256k1.js", async (original) => {
+  const real = await original<typeof import("@noble/curves/secp256k1.js")>();
+  return { ...real, schnorr: { ...real.schnorr, verify: vi.fn(real.schnorr.verify) } };
+});
 
 const run = (events: Parameters<typeof replay>[0]) => replay(events, HOST, GAME);
 
@@ -290,4 +296,20 @@ test("a join that names the host's session key is not accepted", () => {
   expect(
     run([open, sign(GUEST, build.join(ADDR, HOST, BLITZ, KEYS[0], hashHex("salt"), 95))]).join,
   ).toBeNull();
+});
+
+test("a proof is checked once, however often the table replays, and not for a join that can't fit", () => {
+  const secret = generateSecretKey();
+  const join = (terms = BLITZ) =>
+    bindSession(
+      build.join(ADDR, HOST, terms, getPublicKey(secret), hashHex("salt"), 95),
+      secret,
+      ADDR,
+      GUEST,
+    );
+  const events = [seek()[0], sign(GUEST, join()), sign(GUEST, join({ tc: "600+0", rated: true }))];
+  vi.mocked(schnorr.verify).mockClear();
+  expect(run(events).join).toBe(events[1]);
+  expect(run(events).join).toBe(events[1]);
+  expect(schnorr.verify).toHaveBeenCalledTimes(1);
 });

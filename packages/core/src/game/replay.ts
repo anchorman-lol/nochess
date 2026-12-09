@@ -67,6 +67,9 @@ const plyOf = (event: GameEvent) => Number(tagValue(event, "ply"));
 const win = (seat: Seat): Result => (seat === 0 ? "1-0" : "0-1");
 const other = (seat: Seat) => (1 - seat) as Seat;
 
+/** A table replays every second and a proof costs a signature check, so each event's is checked once. */
+const checked = new WeakMap<GameEvent, string | null>();
+
 export const seatOf = (game: Game, pubkey: string): Seat | null =>
   game.players?.includes(pubkey) ? (game.players.indexOf(pubkey) as Seat) : null;
 export const turnOf = (game: Game) => (game.sans.length % 2) as Seat;
@@ -129,17 +132,17 @@ export function replay(events: GameEvent[], host: string, gameId: string): Game 
     return game;
   }
 
-  const hostSession = sessionOf(lobby, addr);
-  const fits = (join: GameEvent) => {
-    const session = sessionOf(join, addr);
-    return (
-      join.pubkey !== host &&
-      termsOf(join).tc === terms.tc &&
-      termsOf(join).rated === terms.rated &&
-      !!session &&
-      session !== hostSession
-    );
+  const session = (event: GameEvent) => {
+    if (!checked.has(event)) checked.set(event, sessionOf(event, addr));
+    return checked.get(event) ?? null;
   };
+  const hostSession = session(lobby);
+  const fits = (join: GameEvent) =>
+    join.pubkey !== host &&
+    termsOf(join).tc === terms.tc &&
+    termsOf(join).rated === terms.rated &&
+    !!session(join) &&
+    session(join) !== hostSession;
   const joins = about.filter((event) => event.kind === KIND.join && fits(event));
   if (tagValue(lobby, "status") === "open") {
     game.phase = "open";
@@ -167,7 +170,7 @@ export function replay(events: GameEvent[], host: string, gameId: string): Game 
   const players: [string, string] = [host, host];
   const sessions: [string, string] = [hostSession, hostSession];
   players[other(hostSeat)] = join.pubkey;
-  sessions[other(hostSeat)] = sessionOf(join, addr)!;
+  sessions[other(hostSeat)] = session(join)!;
   Object.assign(game, {
     phase: "playing",
     challenged: null,
