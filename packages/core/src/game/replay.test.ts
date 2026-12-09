@@ -1,7 +1,22 @@
-import { expect, test } from "vitest";
-import { build, firstMoveWindow, hashHex, speedOf } from "./events.ts";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { expect, test, vi } from "vitest";
+import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import {
+  address,
+  bindSession,
+  build,
+  firstMoveWindow,
+  hashHex,
+  sessionOf,
+  speedOf,
+} from "./events.ts";
 import { replay } from "./replay.ts";
 import { act, ADDR, BLITZ, GAME, GUEST, HOST, KEYS, play, seek, sign, started } from "./testkit.ts";
+
+vi.mock("@noble/curves/secp256k1.js", async (original) => {
+  const real = await original<typeof import("@noble/curves/secp256k1.js")>();
+  return { ...real, schnorr: { ...real.schnorr, verify: vi.fn(real.schnorr.verify) } };
+});
 
 const run = (events: Parameters<typeof replay>[0]) => replay(events, HOST, GAME);
 
@@ -240,4 +255,61 @@ test("a challenge that expired or was declined says who didn't join", () => {
   expect(run([open, sign("e".repeat(64), build.decline(ADDR, HOST, "busy", 95))]).phase).toBe(
     "open",
   );
+});
+
+test("a session key proves it agreed to play for this player in this game", () => {
+  const secret = generateSecretKey();
+  const template = build.join(ADDR, HOST, BLITZ, getPublicKey(secret), hashHex("salt"), 95);
+  const bound = bindSession(template, secret, ADDR, GUEST);
+  const [open] = seek();
+  expect(sessionOf(sign(GUEST, bound), ADDR)).toBe(getPublicKey(secret));
+  expect(run([open, sign(GUEST, bound)]).join?.pubkey).toBe(GUEST);
+  expect(sessionOf(sign("e".repeat(64), bound), ADDR)).toBeNull();
+  expect(run([open, sign("e".repeat(64), bound)]).join).toBeNull();
+  expect(sessionOf(sign(GUEST, bound), address(HOST, "other"))).toBeNull();
+});
+
+test.each(["", "not hex", "ab", "0".repeat(128)])("a malformed proof %j is no session", (proof) => {
+  const [, join] = seek();
+  join.tags.find((tag) => tag[0] === "session")!.push(proof);
+  expect(sessionOf(join, ADDR)).toBeNull();
+});
+
+test("a host whose own proof fails gets a seek that never starts", () => {
+  const forged = (event: ReturnType<typeof sign>) => {
+    event.tags.find((tag) => tag[0] === "session")!.push("0".repeat(128));
+    return event;
+  };
+  const [open, join] = seek();
+  expect(run([forged(open), join])).toMatchObject({ phase: "open", join });
+  const [accepted, playing] = started();
+  expect(run([accepted, forged(playing)]).phase).toBe("missing");
+});
+
+test("a join from before session proofs still counts", () => {
+  expect(run(seek()).join).not.toBeNull();
+  expect(run(started()).phase).toBe("playing");
+});
+
+test("a join that names the host's session key is not accepted", () => {
+  const [open] = seek();
+  expect(
+    run([open, sign(GUEST, build.join(ADDR, HOST, BLITZ, KEYS[0], hashHex("salt"), 95))]).join,
+  ).toBeNull();
+});
+
+test("a proof is checked once, however often the table replays, and not for a join that can't fit", () => {
+  const secret = generateSecretKey();
+  const join = (terms = BLITZ) =>
+    bindSession(
+      build.join(ADDR, HOST, terms, getPublicKey(secret), hashHex("salt"), 95),
+      secret,
+      ADDR,
+      GUEST,
+    );
+  const events = [seek()[0], sign(GUEST, join()), sign(GUEST, join({ tc: "600+0", rated: true }))];
+  vi.mocked(schnorr.verify).mockClear();
+  expect(run(events).join).toBe(events[1]);
+  expect(run(events).join).toBe(events[1]);
+  expect(schnorr.verify).toHaveBeenCalledTimes(1);
 });
