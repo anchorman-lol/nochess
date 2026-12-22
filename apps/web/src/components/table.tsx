@@ -214,8 +214,9 @@ export function Signatures({ names, count }: { names: [ReactNode, ReactNode]; co
                   strokeWidth="5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  initial={reduced ? false : { pathLength: 0 }}
-                  animate={{ pathLength: 1 }}
+                  // A full gap: motion's default one lets the next dash start at the end of the line, as a dot.
+                  initial={reduced ? false : { pathLength: 0, pathSpacing: 1 }}
+                  animate={{ pathLength: 1, pathSpacing: 1 }}
                   transition={{ duration: 0.6, delay: i * 0.6, ease: [0.22, 1, 0.36, 1] }}
                 />
               )}
