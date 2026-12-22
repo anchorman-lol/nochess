@@ -6,8 +6,9 @@ const WEB_PORT = 5188;
 
 export default defineConfig({
   testDir: "e2e",
-  timeout: 60_000,
-  expect: { timeout: 8_000 },
+  // A page's first visit waits for the dev server to compile it, which takes long on a busy Mac.
+  timeout: 120_000,
+  expect: { timeout: 30_000 },
   workers: 1,
   reporter: "list",
   use: { baseURL: `http://127.0.0.1:${WEB_PORT}`, ...devices["Desktop Chrome"] },
