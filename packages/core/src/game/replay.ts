@@ -106,16 +106,54 @@ export function replay(events: GameEvent[], host: string, gameId: string): Game 
     proof: [],
   };
   const unique = [...new Map(events.map((event) => [event.id, event])).values()].sort(byTime);
-  const lobby = unique.findLast(
+  const about = unique.filter((event) => tagValue(event, "a") === addr);
+  const lobbies = unique.filter(
     (event) => event.kind === KIND.game && event.pubkey === host && tagValue(event, "d") === gameId,
   );
+  const fits = (join: GameEvent, lobby: GameEvent) =>
+    join.kind === KIND.join &&
+    join.pubkey !== host &&
+    termsOf(join).tc === termsOf(lobby).tc &&
+    termsOf(join).rated === termsOf(lobby).rated &&
+    Boolean(tagValue(join, "session"));
+  /** What a game event starts, if the join it names and the salt it reveals fit. */
+  const begin = (lobby: GameEvent) => {
+    const join = about.find((event) => event.id === tagValue(lobby, "e") && fits(event, lobby));
+    const salt = tagValue(lobby, "salt") ?? "";
+    const session = tagValue(lobby, "session");
+    return tagValue(lobby, "status") === "playing" &&
+      join &&
+      session &&
+      join.pubkey === tagValue(lobby, "p") &&
+      hashHex(salt) === tagValue(join, "seed")
+      ? { lobby, join, salt, session }
+      : null;
+  };
+  // Once the guest has moved or acted, the host can't cancel the game or start another in its place.
+  const played = lobbies.flatMap((lobby) => {
+    const start = begin(lobby);
+    const reply = about.find(
+      (event) =>
+        (event.kind === KIND.move || event.kind === KIND.action) &&
+        event.pubkey === (start && tagValue(start.join, "session")),
+    );
+    return start && reply ? { ...start, reply } : [];
+  });
+  const [first] = played;
+  const rival = played.find(
+    (start) => start.join.id !== first.join.id || start.session !== first.session,
+  );
+  // The same start can be out twice with two times: a retry. The guest had seen the one it answered.
+  const known = rival
+    ? first
+    : (played.findLast(({ lobby, reply }) => lobby.created_at <= reply.created_at) ?? first);
+  const lobby = known?.lobby ?? lobbies.at(-1);
   if (!lobby) return game;
   const terms = termsOf(lobby);
   const clock = parseTc(terms.tc);
   if (!clock || !speedOf(terms.tc)) return game;
   Object.assign(game, terms);
   game.challenged = tagValue(lobby, "p") ?? null;
-  const about = unique.filter((event) => tagValue(event, "a") === addr);
   const declined = about.find(
     (event) =>
       event.kind === KIND.join && event.pubkey === game.challenged && tagValue(event, "decline"),
@@ -128,18 +166,13 @@ export function replay(events: GameEvent[], host: string, gameId: string): Game 
     return game;
   }
 
-  const fits = (join: GameEvent) =>
-    join.pubkey !== host &&
-    termsOf(join).tc === terms.tc &&
-    termsOf(join).rated === terms.rated &&
-    Boolean(tagValue(join, "session"));
-  const joins = about.filter((event) => event.kind === KIND.join && fits(event));
   if (tagValue(lobby, "status") === "open") {
     game.phase = "open";
     game.joinBy = Number(tagValue(lobby, "expiration")) || null;
     game.join =
-      joins.find(
+      about.find(
         (join) =>
+          fits(join, lobby) &&
           tagValue(join, "seed") === tagValue(lobby, "seed") &&
           join.created_at <= (game.joinBy ?? Infinity) &&
           (!game.challenged || join.pubkey === game.challenged),
@@ -147,16 +180,9 @@ export function replay(events: GameEvent[], host: string, gameId: string): Game 
     return game;
   }
 
-  const join = joins.find((event) => event.id === tagValue(lobby, "e"));
-  const salt = tagValue(lobby, "salt") ?? "";
-  const hostSession = tagValue(lobby, "session");
-  if (
-    !join ||
-    !hostSession ||
-    join.pubkey !== tagValue(lobby, "p") ||
-    hashHex(salt) !== tagValue(join, "seed")
-  )
-    return game;
+  const start = begin(lobby);
+  if (!start) return game;
+  const { join, salt, session: hostSession } = start;
   const hostSeat: Seat = hostIsWhite(salt, join.id) ? 0 : 1;
   const players: [string, string] = [host, host];
   const sessions: [string, string] = [hostSession, hostSession];
@@ -205,6 +231,13 @@ export function replay(events: GameEvent[], host: string, gameId: string): Game 
     }
   };
 
+  if (rival)
+    end(
+      win(other(hostSeat)),
+      "equivocation",
+      rival.lobby.created_at,
+      ...new Set([first.reply, rival.lobby, rival.join, rival.reply]),
+    );
   while (!game.result) {
     const n = game.sans.length;
     const turn = turnOf(game);

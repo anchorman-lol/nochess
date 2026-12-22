@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { build, firstMoveWindow, hashHex, speedOf } from "./events.ts";
+import { build, firstMoveWindow, type GameEvent, hashHex, speedOf } from "./events.ts";
 import { replay } from "./replay.ts";
 import { act, ADDR, BLITZ, GAME, GUEST, HOST, KEYS, play, seek, sign, started } from "./testkit.ts";
 
@@ -240,4 +240,48 @@ test("a challenge that expired or was declined says who didn't join", () => {
   expect(run([open, sign("e".repeat(64), build.decline(ADDR, HOST, "busy", 95))]).phase).toBe(
     "open",
   );
+});
+
+/** Another start by the host for the same join: the same one again, or naming another session key. */
+const restart = (events: GameEvent[], at: number, session = KEYS[0]) => {
+  const start = events[1];
+  const tags = start.tags.map((tag) => (tag[0] === "session" ? ["session", session] : tag));
+  return sign(HOST, { ...start, tags, created_at: at });
+};
+
+test("a host that starts the game again with another session key loses it", () => {
+  const lost = play(started(), ["f3", "e5", "g4", "Qh4#"]);
+  const game = run([...lost, restart(lost, 500, "e".repeat(64))]);
+  expect(game).toMatchObject({ phase: "finished", result: "0-1", termination: "equivocation" });
+});
+
+test("a host can't cancel a game its guest has played in", () => {
+  const events = play(started(), ["f3", "e5", "g4", "Qh4#"]);
+  const cancelled = sign(HOST, build.cancelled(GAME, BLITZ, 500));
+  expect(run([...events, cancelled])).toMatchObject({ result: "0-1", termination: "checkmate" });
+  expect(run([...events.slice(0, 2), cancelled]).phase).toBe("cancelled");
+});
+
+test("a host can't swap in a game with another guest once its guest has played", () => {
+  const lost = play(started(), ["f3", "e5", "g4", "Qh4#"]);
+  const friend = "e".repeat(64);
+  const seed = lost[0].tags.find((tag) => tag[0] === "seed")![1];
+  const salt = lost[1].tags.find((tag) => tag[0] === "salt")![1];
+  const join = sign(friend, build.join(ADDR, HOST, BLITZ, friend, seed, 94));
+  const swapped = sign(HOST, build.playing(GAME, BLITZ, KEYS[0], salt, join, 500));
+  expect(run([...lost, join, swapped])).toMatchObject({ players: [HOST, GUEST], result: "0-1" });
+  const act = sign(friend, build.action(ADDR, 0, "resign", 501));
+  expect(run([...lost, join, swapped, act])).toMatchObject({
+    players: [HOST, GUEST],
+    result: "0-1",
+    termination: "equivocation",
+  });
+});
+
+test("the same start published again changes no clock and blames nobody", () => {
+  const events = play(started(), ["e4", "e5", "Nf3"], [105, 110, 411]);
+  const flagged = { result: "0-1", termination: "time", startedAt: events[1].created_at };
+  for (const at of [1, 500]) expect(run([...events, restart(events, at)])).toMatchObject(flagged);
+  const retried = play(started(), ["e4", "e5"]);
+  expect(run([...retried, restart(retried, 103)])).toMatchObject({ result: null, startedAt: 103 });
 });

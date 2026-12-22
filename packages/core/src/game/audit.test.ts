@@ -134,6 +134,44 @@ test("an archive cut short loses to the full one", () => {
   expect(audit([loser, by(1, archive(full, "ws://relay", 601))])?.termination).toBe("checkmate");
 });
 
+test("a host can't overturn a lost game with an archive of a second start", () => {
+  const sans = ["e4", "e5", "Qh5", "Nc6", "Bc4", "Nf6", "Qxf7#"];
+  let lost = signedGame("h0", sans);
+  for (let i = 1; lost.players![1] !== HOST; i++) lost = signedGame(`h${i}`, sans);
+  const [start, join, opening] = lost.proof;
+  const secret = generateSecretKey();
+  const tags = start.tags.map((tag) =>
+    tag[0] === "session" ? ["session", getPublicKey(secret)] : tag,
+  );
+  const again = by(0, { ...start, tags, created_at: 101 });
+  const chess = new Chess();
+  chess.move("e4");
+  const { after } = chess.move("a6");
+  const reply = build.move(lost.addr, 2, opening.id, "a6", after, 106);
+  const claim = build.action(lost.addr, 2, "claim-time", 900);
+  const forged = replay(
+    [again, join, opening, finalizeEvent(reply, secret), finalizeEvent(claim, secret)],
+    HOST,
+    lost.gameId,
+  );
+  expect(forged).toMatchObject({ result: "0-1", termination: "time" });
+  const notes = [
+    by(1, archive(lost, "ws://relay", 600)),
+    by(0, archive(forged, "ws://relay", 901)),
+  ];
+  for (const order of [notes, notes.toReversed()])
+    expect(audit(order)).toMatchObject({ result: "1-0", termination: "equivocation" });
+  const known = replay(
+    notes.flatMap((note) => prove(note)!),
+    HOST,
+    lost.gameId,
+  );
+  expect(audit([by(1, archive(known, "ws://relay", 902))])).toMatchObject({
+    result: "1-0",
+    termination: "equivocation",
+  });
+});
+
 test("auditAll lists each game once, newest first", () => {
   const notes = [
     by(0, archive(signedGame("g1", MATE), "ws://relay", 600)),
