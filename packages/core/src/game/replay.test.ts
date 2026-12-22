@@ -315,3 +315,19 @@ test("a proof is checked once, however often the table replays, and not for a jo
   expect(run(events).join).toBe(events[1]);
   expect(schnorr.verify).toHaveBeenCalledTimes(1);
 });
+
+test("a proof is checked once, however often the table replays, and not for a join that can't fit", () => {
+  const secret = generateSecretKey();
+  const join = (terms = BLITZ) =>
+    bindSession(
+      build.join(ADDR, HOST, terms, getPublicKey(secret), hashHex("salt"), 95),
+      secret,
+      ADDR,
+      GUEST,
+    );
+  const events = [seek()[0], sign(GUEST, join()), sign(GUEST, join({ tc: "600+0", rated: true }))];
+  vi.mocked(schnorr.verify).mockClear();
+  expect(run(events).join).toBe(events[1]);
+  expect(run(events).join).toBe(events[1]);
+  expect(schnorr.verify).toHaveBeenCalledTimes(1);
+});
