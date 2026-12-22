@@ -105,10 +105,11 @@ export const bindSession = (
   ),
 });
 
-/** The session key an event names, or null if its proof doesn't hold; one without a proof is older and counts. */
+/** The session key an event names, or null if it isn't one or its proof doesn't hold; one without a proof is older and counts. */
 export function sessionOf(event: Pick<GameEvent, "tags" | "pubkey">, addr: string): string | null {
   const [, key, sig] = event.tags.find((tag) => tag[0] === "session") ?? [];
-  if (!key || sig === undefined) return key ?? null;
+  if (!key || !/^[0-9a-f]{64}$/.test(key)) return null;
+  if (sig === undefined) return key;
   try {
     return schnorr.verify(hexToBytes(sig), sessionHash(addr, event.pubkey), hexToBytes(key))
       ? key

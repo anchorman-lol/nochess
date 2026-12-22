@@ -291,12 +291,14 @@ test("a join from before session proofs still counts", () => {
   expect(run(started()).phase).toBe("playing");
 });
 
-test("a join that names the host's session key is not accepted", () => {
-  const [open] = seek();
-  expect(
-    run([open, sign(GUEST, build.join(ADDR, HOST, BLITZ, KEYS[0], hashHex("salt"), 95))]).join,
-  ).toBeNull();
-});
+test.each([KEYS[0], KEYS[0].toUpperCase(), "c0ffee"])(
+  "a join that names the host's session key, or no key at all, is not accepted: %s",
+  (key) => {
+    const [open] = seek();
+    const join = sign(GUEST, build.join(ADDR, HOST, BLITZ, key, hashHex("salt"), 95));
+    expect(run([open, join]).join).toBeNull();
+  },
+);
 
 test("a proof is checked once, however often the table replays, and not for a join that can't fit", () => {
   const secret = generateSecretKey();
